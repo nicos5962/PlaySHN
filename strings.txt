@@ -4,7 +4,7 @@ PLUGIN_PLAYSHN
 	EN	Play SHN
 
 PLUGIN_PLAYSHN_DESC
-	EN	Play Shorten (SHN) files, with the Discogs release id as album id and scanner-safe registration
+	EN	Add support for Shorten (SHN) files
 
 SHN
 	EN	SHN

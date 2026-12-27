@@ -5,7 +5,8 @@ package Plugins::PlaySHN::Formats::Shorten;
 # by foobar2000), the audio properties come from the technical values stored
 # in that file or, when missing, from ffprobe. An external album id is set from
 # the Discogs release id so that different releases of the same album / artist
-# are not merged into one album.
+# are not merged into one album. The album id has the form discogs:<release id>,
+# as in the cue sheets, so the tracks join the other media of the release.
 
 use strict;
 use warnings;
@@ -250,6 +251,37 @@ sub _probeProperties {
     $tags->{CHANNELS}   ||= ($stream->{channels} || 0) + 0;
     $tags->{SAMPLESIZE} ||= $bits + 0 if $bits;
     $tags->{BITRATE}    ||= int($stream->{bit_rate} || $format->{bit_rate} || 0);
+
+    # ffprobe gives no duration for most SHN files: without a foobar duration in
+    # the .tag file, decode once and take the time reached (a few seconds)
+    $tags->{SECS} ||= _decodedSeconds($file);
+}
+
+sub _decodedSeconds {
+    my ($file) = @_;
+
+    my $ffmpeg = Slim::Utils::Misc::findbin('ffmpeg') || 'ffmpeg';
+
+    my @cmd = ($ffmpeg, qw(-nostdin -v error -i), $file, qw(-map 0:a:0 -f null -progress pipe:1 -));
+
+    unshift @cmd, '/usr/bin/timeout', '120' if -x '/usr/bin/timeout';
+
+    open my $ph, '-|', @cmd or do {
+        $log->warn("PlaySHN: could not run ffmpeg for $file: $!");
+        return 0;
+    };
+
+    my $us = 0;
+
+    while (my $line = <$ph>) {
+        $us = $1 if $line =~ /^out_time_us=(\d+)/;
+    }
+
+    close $ph;
+
+    main::DEBUGLOG && $log->is_debug && $log->debug("PlaySHN: decoded length of $file: " . $us / 1e6 . " sec");
+
+    return $us / 1e6;
 }
 
 # Names under which taggers store the disc number, the number of discs and the
@@ -330,10 +362,29 @@ sub _mapExtraTags {
     }
 }
 
+# Bare Discogs release id -> discogs:<id>; other values are kept as they are.
+sub _discogsExtId {
+    my ($value) = @_;
+
+    $value = $value->[0] if ref $value eq 'ARRAY';
+
+    return if !defined $value || ref $value;
+
+    $value =~ s/^\s+|\s+$//g;
+
+    return unless length $value;
+
+    return $value =~ /^\d+$/ ? "discogs:$value" : $value;
+}
+
 sub _setExtId {
     my ($class, $tags) = @_;
 
-    return if $tags->{ALBUM_EXTID};
+    # ALBUM_EXTID of the tag file (discogs:<id>) wins; a bare id gets the prefix
+    if ($tags->{ALBUM_EXTID}) {
+        $tags->{ALBUM_EXTID} = _discogsExtId($tags->{ALBUM_EXTID});
+        return;
+    }
 
     my %byName;
 
@@ -352,7 +403,7 @@ sub _setExtId {
         $value =~ s/^\s+|\s+$//g;
 
         if (length $value) {
-            $tags->{ALBUM_EXTID} = $value;
+            $tags->{ALBUM_EXTID} = _discogsExtId($value);
             return;
         }
     }
